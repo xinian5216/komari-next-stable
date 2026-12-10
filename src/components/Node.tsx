@@ -349,8 +349,16 @@ const Node = ({ basic, live, online, pingStatsEnabled = false }: NodeProps) => {
                   <MiniPingChartFloat
                     uuid={basic.uuid}
                     hours={24}
+                    nodeName={basic.name}
+                    region={basic.region}
                     trigger={
-                      <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-primary">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-muted-foreground hover:text-primary"
+                        title={t("nodeCard.clickToViewPing")}
+                        aria-label={t("nodeCard.clickToViewPing")}
+                      >
                         <TrendingUp className="h-4 w-4" />
                       </Button>
                     }
