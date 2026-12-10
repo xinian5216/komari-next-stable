@@ -94,6 +94,12 @@
     同时支持 16 色区分、时间段切换与单线显隐。依赖安全更新：将 `next` 升至 `16.4.5+`、`i18next` 升至
     `^26.3.4`、`cross-spawn` 升至 `7.1.2+` 及相关开发依赖（`npm audit` 0 漏洞），保持静态导出、主题身份与登录兼容钩子不变。
 
+18. **弹窗与延迟图表过渡动画优化**（`v1.4.19-stable.10`）：
+    在 `src/global.css` 与 `src/components/ui/dialog.tsx` 中以独立的 GPU 合成关键帧替代 Tailwind v4 与
+    `tw-animate-css` 存在位移冲突的入/出场类，减轻遮罩深度（延迟弹窗 `bg-black/15` / `dark:bg-black/45`）并修复关闭末帧闪回；
+    `MiniPingChartFloat` 增加按压预取并移除退出时的即时卸载以保持关闭动画完整；`MiniPingChart` 接入同步内存缓存
+    `getCachedPingRecords`、等高骨架屏与切换时间段保留图表的平滑过渡，保持静态导出、主题身份与登录兼容钩子不变。
+
 ## 4. 溯源方法
 
 ```bash

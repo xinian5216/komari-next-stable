@@ -67,6 +67,21 @@ function getCacheKey(uuid: string, hours: number): string {
   return `${uuid}:${hours}`;
 }
 
+export function getCachedPingRecords(
+  uuid: string | null | undefined,
+  hours: number
+): PingRecordsResponse | null {
+  const normalizedUuid = normalizeUuid(uuid);
+  const normalizedHours = normalizeHours(hours);
+  if (!normalizedUuid || !normalizedHours) return null;
+
+  const cached = pingRecordsCache.get(getCacheKey(normalizedUuid, normalizedHours));
+  if (cached?.data && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+  return null;
+}
+
 function normalizeResponse(result: Partial<PingRecordsResponse> | null | undefined): PingRecordsResponse {
   const records = [...(result?.records || [])].sort(
     (a, b) => new Date(a.time).getTime() - new Date(b.time).getTime()
