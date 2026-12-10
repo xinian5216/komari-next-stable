@@ -579,3 +579,84 @@ body, * {
   font-size: 0.875rem;
   line-height: 1.25rem;
 }
+
+@keyframes km-dialog-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes km-dialog-overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes km-dialog-content-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes km-dialog-content-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.975);
+  }
+}
+
+@keyframes km-ping-fade-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.km-dialog-overlay[data-state="open"] {
+  animation: km-dialog-overlay-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.km-dialog-overlay[data-state="closed"] {
+  animation: km-dialog-overlay-out 170ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.km-dialog-content[data-state="open"] {
+  animation: km-dialog-content-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.km-dialog-content[data-state="closed"] {
+  animation: km-dialog-content-out 170ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.km-ping-fade-in {
+  animation: km-ping-fade-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .km-dialog-overlay[data-state="open"],
+  .km-dialog-overlay[data-state="closed"],
+  .km-dialog-content[data-state="open"],
+  .km-dialog-content[data-state="closed"],
+  .km-ping-fade-in {
+    animation-duration: 1ms !important;
+  }
+}
