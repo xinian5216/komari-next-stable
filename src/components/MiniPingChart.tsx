@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef, useId } from "react";
 import { Card } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
+import { Button } from "@/components/ui/button";
 import Loading from "@/components/loading";
 import {
   ChartContainer,
   ChartTooltip,
-  ChartLegend,
-  ChartLegendContent,
 } from "@/components/ui/chart";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid } from "recharts";
 import { useTranslation } from "react-i18next";
+import { Eye, EyeOff } from "lucide-react";
 import { cutPeakValues, interpolateNullsLinear } from "@/utils/RecordHelper";
 import Tips from "./ui/tips";
 import { useRPC2Call } from "@/contexts/RPC2Context";
-import { fetchPingRecords, PING_RECORDS_AUTO_REFRESH_MS, type PingRecord, type PingTaskInfo } from "@/lib/pingRecords";
-// 移除旧 REST 类型，改用 RPC2 返回结构
+import { usePublicInfo } from "@/contexts/PublicInfoContext";
+import { cn } from "@/lib/utils";
+import {
+  fetchPingRecords,
+  PING_RECORDS_AUTO_REFRESH_MS,
+  type PingRecord,
+  type PingTaskInfo,
+} from "@/lib/pingRecords";
 
-//const MAX_POINTS = 1000;
 const colors = [
   "#F38181",
   "#347433",
@@ -26,13 +31,25 @@ const colors = [
   "#B388FF",
   "#FF8A65",
   "#FFD600",
+  "#4CAF50",
+  "#E91E63",
+  "#2196F3",
+  "#FF9800",
+  "#009688",
+  "#9C27B0",
+  "#795548",
+  "#607D8B",
 ];
+
+const PRESET_HOURS = [1, 6, 12, 24] as const;
 
 interface MiniPingChartProps {
   uuid: string;
   width?: string | number;
   height?: string | number;
-  hours?: number; // Add hours as an optional prop
+  hours?: number;
+  allowTimeRangeSwitch?: boolean;
+  borderless?: boolean;
 }
 
 const MiniPingChart = ({
@@ -40,15 +57,56 @@ const MiniPingChart = ({
   width = "100%",
   height = 300,
   hours = 12,
+  allowTimeRangeSwitch = true,
+  borderless = false,
 }: MiniPingChartProps) => {
+  const [t] = useTranslation();
+  const { call } = useRPC2Call();
+  const { publicInfo } = usePublicInfo();
+  const cutPeakId = useId();
+
+  const [selectedHours, setSelectedHours] = useState<number>(hours);
   const [remoteData, setRemoteData] = useState<PingRecord[] | null>(null);
   const [tasks, setTasks] = useState<PingTaskInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hiddenLines, setHiddenLines] = useState<Record<string, boolean>>({});
-  const [t] = useTranslation();
   const [cutPeak, setCutPeak] = useState(false);
-  const { call } = useRPC2Call();
+  const [hoveredPoint, setHoveredPoint] = useState<Record<string, any> | null>(null);
+  const hoveredTimeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setSelectedHours(hours);
+  }, [hours]);
+
+  useEffect(() => {
+    hoveredTimeRef.current = null;
+    setHoveredPoint(null);
+  }, [uuid, selectedHours]);
+
+  const timeRangeOptions = useMemo(() => {
+    const preserveTime = publicInfo?.ping_record_preserve_time || 0;
+    const baseOptions =
+      typeof preserveTime === "number" && preserveTime > 0
+        ? PRESET_HOURS.filter((h) => h <= preserveTime)
+        : [...PRESET_HOURS];
+    const merged = new Set<number>(baseOptions);
+    if (hours > 0) {
+      merged.add(hours);
+    }
+    return Array.from(merged).sort((a, b) => a - b);
+  }, [publicInfo?.ping_record_preserve_time, hours]);
+
+  const formatHoursLabel = useCallback(
+    (h: number) => {
+      if (h >= 24 && h % 24 === 0) {
+        return t("chart.days", { count: Math.floor(h / 24) });
+      }
+      return t("chart.hours", { count: h });
+    },
+    [t]
+  );
+
   useEffect(() => {
     if (!uuid.trim()) {
       setRemoteData(null);
@@ -64,7 +122,9 @@ const MiniPingChart = ({
     setError(null);
     const fetchChartData = async (forceRefresh = false) => {
       try {
-        const result = await fetchPingRecords(call, uuid, hours, { forceRefresh });
+        const result = await fetchPingRecords(call, uuid, selectedHours, {
+          forceRefresh,
+        });
         if (!active) return;
         hasReceivedResponse = true;
         setRemoteData(result.records);
@@ -89,7 +149,7 @@ const MiniPingChart = ({
       active = false;
       window.clearInterval(refreshTimer);
     };
-  }, [uuid, hours, call]);
+  }, [uuid, selectedHours, call]);
 
   const chartData = useMemo(() => {
     // 思路：仅保留真实采样时间点（各任务原始时间点的并集），
@@ -99,7 +159,7 @@ const MiniPingChart = ({
 
     // 动态匹配容差：取各任务最小 interval * 0.4（秒）转换为 ms，范围 [800ms, 1500ms]
     const validIntervals = tasks
-      .map((t) => t.interval)
+      .map((task) => task.interval)
       .filter((v): v is number => typeof v === "number" && v > 0);
     const minTaskInterval = validIntervals.length
       ? Math.min(...validIntervals)
@@ -115,7 +175,6 @@ const MiniPingChart = ({
     for (const rec of data) {
       const ts = new Date(rec.time).getTime();
       let anchor: number | null = null;
-      // 线性扫描量通常较小（点数有限），后续如需优化可改为二分。
       for (const a of anchors) {
         if (Math.abs(a - ts) <= toleranceMs) {
           anchor = a;
@@ -131,34 +190,92 @@ const MiniPingChart = ({
     }
 
     let rows = Object.values(grouped).sort(
-      (a: any, b: any) => new Date(a.time).getTime() - new Date(b.time).getTime()
+      (a: any, b: any) =>
+        new Date(a.time).getTime() - new Date(b.time).getTime()
     );
 
     if (cutPeak && tasks.length > 0) {
-      const taskKeys = tasks.map((t) => String(t.id));
+      const taskKeys = tasks.map((task) => String(task.id));
       rows = cutPeakValues(rows, taskKeys);
     }
 
     // 真实感插值（数据驱动）：
     // 每条线以“中位采样间隔 * 倍数(默认6)”作为最大插值跨度，并钳制在 [2min, 30min]。
     if (tasks.length > 0 && rows.length > 0) {
-      const keys = tasks.map((t) => String(t.id));
-      rows = interpolateNullsLinear(rows as any[], keys, { maxGapMultiplier: 6, minCapMs: 2 * 60_000, maxCapMs: 30 * 60_000 }) as any[];
+      const keys = tasks.map((task) => String(task.id));
+      rows = interpolateNullsLinear(rows as any[], keys, {
+        maxGapMultiplier: 6,
+        minCapMs: 2 * 60_000,
+        maxCapMs: 30 * 60_000,
+      }) as any[];
     }
 
     return rows;
   }, [remoteData, cutPeak, tasks]);
 
-  const timeFormatter = (value: any, index: number) => {
-    if (!chartData.length) return "";
-    if (index === 0 || index === chartData.length - 1) {
-      return new Date(value).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      });
+  useEffect(() => {
+    if (chartData.length === 0) {
+      hoveredTimeRef.current = null;
+      setHoveredPoint(null);
     }
-    return "";
-  };
+  }, [chartData.length]);
+
+  const latestByTask = useMemo(() => {
+    const map = new Map<number, { value: number; time: string }>();
+    if (!remoteData || !tasks.length) return map;
+
+    for (const task of tasks) {
+      for (let i = remoteData.length - 1; i >= 0; i--) {
+        const rec = remoteData[i];
+        if (rec.task_id === task.id && rec.value >= 0) {
+          map.set(task.id, { value: rec.value, time: rec.time });
+          break;
+        }
+      }
+    }
+    return map;
+  }, [remoteData, tasks]);
+
+  const latestChartTime = useMemo(() => {
+    if (!chartData.length) return null;
+    return chartData[chartData.length - 1]?.time ?? null;
+  }, [chartData]);
+
+  const timeFormatter = useCallback(
+    (value: any, index: number) => {
+      if (!chartData.length) return "";
+      if (index === 0 || index === chartData.length - 1) {
+        const date = new Date(value);
+        if (selectedHours >= 24) {
+          return date.toLocaleString([], {
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+        }
+        return date.toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      }
+      return "";
+    },
+    [chartData.length, selectedHours]
+  );
+
+  const formatTimestamp = useCallback((isoTime: string | null) => {
+    if (!isoTime) return "";
+    const date = new Date(isoTime);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleString([], {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }, []);
 
   const chartConfig = useMemo(() => {
     const config: Record<string, any> = {};
@@ -171,81 +288,130 @@ const MiniPingChart = ({
     return config;
   }, [tasks]);
 
-  const CustomTooltip = useCallback(({ active, payload, label }: any) => {
-    if (!active || !payload || !payload.length) return null;
+  const handleChartMouseMove = useCallback(
+    (state: any) => {
+      if (!state?.isTooltipActive || !chartData.length) return;
+      const row =
+        typeof state.activeTooltipIndex === "number"
+          ? chartData[state.activeTooltipIndex]
+          : chartData.find((r: any) => r.time === state?.activeLabel);
+      if (row && row.time !== hoveredTimeRef.current) {
+        hoveredTimeRef.current = row.time;
+        setHoveredPoint(row);
+      }
+    },
+    [chartData]
+  );
 
-    const date = new Date(label);
-    const formattedDate = date.toLocaleString([], {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
+  const handleChartMouseLeave = useCallback(() => {
+    hoveredTimeRef.current = null;
+    setHoveredPoint(null);
+  }, []);
 
-    return (
-      <div className="pointer-events-auto max-h-[min(60dvh,22rem)] min-w-[12rem] max-w-[min(22rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain rounded-lg border bg-background p-2 shadow-sm touch-pan-y">
-        <div className="text-xs text-muted-foreground mb-2">{formattedDate}</div>
-        <div className="grid gap-1">
-          {payload.map((entry: any, index: number) => {
-            if (entry.value === null) return null;
-            const task = tasks.find(t => String(t.id) === entry.dataKey);
-            if (!task) return null;
-
-            const lossText = typeof task.loss === 'number' ? `${task.loss.toFixed(1)}%` : 'N/A';
-            const volText = typeof task.p99_p50_ratio === 'number' ? task.p99_p50_ratio.toFixed(1) : 'N/A';
-
-            return (
-              <div key={index} className="flex flex-col gap-0.5">
-                <div className="flex min-w-0 items-center gap-2">
-                  <div
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: entry.color }}
-                  />
-                  <span className="min-w-0 truncate text-sm font-medium" title={task.name}>{task.name}</span>
-                </div>
-                <div className="ml-4 text-xs">
-                  <div>{Math.round(entry.value)} ms</div>
-                  <div className="text-muted-foreground">
-                    {lossText} {t('chart.lossRate')} / {volText} {t('chart.volatility')}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }, [tasks, t]);
-
-  const handleLegendClick = useCallback((e: any) => {
-    const key = e.dataKey;
+  const toggleLine = useCallback((taskId: number) => {
+    const key = String(taskId);
     setHiddenLines((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  return (
-    <Card
-      style={{ width, maxWidth: "100%", height: 'auto', minHeight: height }}
-      className="flex w-full min-w-0 max-w-full flex-col gap-2 overflow-visible p-3"
-    >
+  const allHidden = useMemo(
+    () => tasks.length > 0 && tasks.every((task) => !!hiddenLines[String(task.id)]),
+    [tasks, hiddenLines]
+  );
+
+  const toggleAllLines = useCallback(() => {
+    const nextState: Record<string, boolean> = {};
+    tasks.forEach((task) => {
+      nextState[String(task.id)] = !allHidden;
+    });
+    setHiddenLines(nextState);
+  }, [tasks, allHidden]);
+
+  const minTaskInterval = useMemo(() => {
+    const intervals = tasks
+      .map((task) => task.interval || Infinity)
+      .filter((v) => v !== undefined);
+    return intervals.length > 0 ? Math.min(...intervals) : Infinity;
+  }, [tasks]);
+
+  const plotHeight =
+    typeof height === "number" ? `${Math.max(180, height - 60)}px` : "220px";
+  const emptyMinHeight =
+    typeof height === "number" ? `${Math.max(180, height - 60)}px` : "200px";
+
+  const activeTimeLabel = hoveredPoint?.time
+    ? formatTimestamp(hoveredPoint.time)
+    : latestChartTime
+      ? `${t("chart.latest")} ${formatTimestamp(latestChartTime)}`
+      : "";
+
+  const content = (
+    <>
+      {(allowTimeRangeSwitch && timeRangeOptions.length > 1) ||
+      (!loading && !error && activeTimeLabel) ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {allowTimeRangeSwitch && timeRangeOptions.length > 1 ? (
+            <div className="inline-flex items-center rounded-md border bg-muted/40 p-0.5">
+              {timeRangeOptions.map((h) => {
+                const isActive = selectedHours === h;
+                return (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => setSelectedHours(h)}
+                    className={cn(
+                      "rounded-sm px-2 py-0.5 text-xs font-medium transition-colors cursor-pointer",
+                      isActive
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {formatHoursLabel(h)}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div />
+          )}
+
+          {!loading && !error && activeTimeLabel && (
+            <span
+              className={cn(
+                "rounded-md px-2 py-0.5 font-mono text-xs tabular-nums transition-colors",
+                hoveredPoint
+                  ? "bg-primary/10 text-primary font-medium"
+                  : "text-muted-foreground"
+              )}
+            >
+              {activeTimeLabel}
+            </span>
+          )}
+        </div>
+      ) : null}
+
       {loading && (
         <div
-          className="w-full flex-grow flex items-center justify-center"
-          style={{ minHeight: typeof height === 'number' ? `${height - 100}px` : '200px' }}
+          className="flex w-full flex-grow items-center justify-center"
+          style={{ minHeight: emptyMinHeight }}
         >
           <Loading />
         </div>
       )}
+
       {error && (
         <div
-          className="w-full flex-grow flex items-center justify-center text-destructive"
-          style={{ minHeight: typeof height === 'number' ? `${height - 100}px` : '200px' }}
+          className="flex w-full flex-grow items-center justify-center text-destructive"
+          style={{ minHeight: emptyMinHeight }}
         >
           {error}
         </div>
       )}
+
       {!loading && !error && chartData.length === 0 ? (
-        <div className="w-full flex items-center justify-center text-muted-foreground" style={{ minHeight: typeof height === 'number' ? `${height - 100}px` : '200px' }}>
+        <div
+          className="flex w-full items-center justify-center text-muted-foreground"
+          style={{ minHeight: emptyMinHeight }}
+        >
           {t("nodeCard.noPingData")}
         </div>
       ) : (
@@ -254,12 +420,14 @@ const MiniPingChart = ({
           <ChartContainer
             config={chartConfig}
             className="w-full min-w-0 max-w-full overflow-visible"
-            style={{ height: typeof height === 'number' ? `${height - 80}px` : '220px' }}
+            style={{ height: plotHeight }}
           >
             <LineChart
               data={chartData}
               accessibilityLayer
-              margin={{ top: 10, right: 20, bottom: 10, left: 10 }}
+              margin={{ top: 10, right: 16, bottom: 8, left: 8 }}
+              onMouseMove={handleChartMouseMove}
+              onMouseLeave={handleChartMouseLeave}
             >
               <CartesianGrid vertical={false} />
               <XAxis
@@ -267,8 +435,9 @@ const MiniPingChart = ({
                 tickLine={false}
                 axisLine={false}
                 tickFormatter={timeFormatter}
-                interval="preserveStartEnd" // Preserve start and end ticks
-                minTickGap={30} // Minimum gap between ticks to prevent overlap
+                interval="preserveStartEnd"
+                minTickGap={30}
+                allowDuplicatedCategory={false}
               />
               <YAxis
                 tickLine={false}
@@ -281,56 +450,164 @@ const MiniPingChart = ({
                 mirror={true}
               />
               <ChartTooltip
-                cursor={false}
-                content={<CustomTooltip />}
-                allowEscapeViewBox={{ x: false, y: true }}
-                wrapperStyle={{ pointerEvents: "auto", zIndex: 20 }}
+                cursor={{
+                  stroke: "var(--muted-foreground)",
+                  strokeOpacity: 0.45,
+                  strokeWidth: 1,
+                  strokeDasharray: "3 3",
+                }}
+                content={() => null}
+                wrapperStyle={{ display: "none", pointerEvents: "none" }}
               />
-              <ChartLegend
-                onClick={handleLegendClick}
-                content={
-                  <ChartLegendContent className="flex-wrap justify-start gap-x-3 gap-y-2 text-xs" />
-                }
-              />
-              {(() => {
-                const minInterval = Math.min(
-                  ...tasks
-                    .map((t) => t.interval || Infinity)
-                    .filter((v) => v !== undefined)
+              {tasks.map((task, idx) => {
+                const interval = task.interval || minTaskInterval;
+                // 对于 interval 大于最小 interval 的任务，开启 connectNulls，
+                // 这样它们不会因为其他任务的额外时间点被打断。
+                const connect = interval > minTaskInterval;
+                return (
+                  <Line
+                    key={task.id}
+                    dataKey={String(task.id)}
+                    name={task.name}
+                    stroke={colors[idx % colors.length]}
+                    dot={false}
+                    activeDot={{ r: 3.5, strokeWidth: 1.5 }}
+                    isAnimationActive={false}
+                    strokeWidth={2}
+                    connectNulls={connect}
+                    type={cutPeak ? "basisOpen" : "linear"}
+                    hide={!!hiddenLines[String(task.id)]}
+                  />
                 );
-                return tasks.map((task, idx) => {
-                  const interval = task.interval || minInterval;
-                  // 对于 interval 大于最小 interval 的任务，开启 connectNulls，
-                  // 这样它们不会因为其他任务的额外时间点被打断。
-                  const connect = interval > minInterval;
-                  return (
-                    <Line
-                      key={task.id}
-                      dataKey={String(task.id)}
-                      name={task.name}
-                      stroke={colors[idx % colors.length]}
-                      dot={false}
-                      isAnimationActive={false}
-                      strokeWidth={2}
-                      connectNulls={connect}
-                      type={cutPeak ? "basisOpen" : "linear"}
-                      hide={!!hiddenLines[task.id]}
-                    />
-                  );
-                });
-              })()}
+              })}
             </LineChart>
           </ChartContainer>
         )
       )}
-      <div className="flex items-center gap-2 pt-1" style={{ display: loading ? "none" : "flex" }}>
-        <Switch id="cut-peak" checked={cutPeak} onCheckedChange={setCutPeak} />
-        <label htmlFor="cut-peak" className="text-sm font-medium flex items-center gap-1 flex-row cursor-pointer">
-          {t("chart.cutPeak")}
-          <Tips mode="popup" side="top"><span dangerouslySetInnerHTML={{ __html: t("chart.cutPeak_tips") }} /></Tips>
-        </label>
 
+      {!loading && !error && tasks.length > 0 && (
+        <div className="max-h-[min(36dvh,220px)] overflow-y-auto overscroll-contain pr-0.5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-1.5">
+            {tasks.map((task, idx) => {
+              const key = String(task.id);
+              const isHidden = !!hiddenLines[key];
+              const color = colors[idx % colors.length];
+              const hoveredVal = hoveredPoint ? hoveredPoint[key] : undefined;
+              const idleVal =
+                latestByTask.get(task.id)?.value ??
+                (typeof task.latest === "number" ? task.latest : null);
+              const displayVal = hoveredPoint ? hoveredVal : idleVal;
+              const valText =
+                typeof displayVal === "number" && Number.isFinite(displayVal)
+                  ? `${Math.round(displayVal)} ms`
+                  : "--";
+              const lossText =
+                typeof task.loss === "number" ? `${task.loss.toFixed(1)}%` : "N/A";
+              const volText =
+                typeof task.p99_p50_ratio === "number"
+                  ? task.p99_p50_ratio.toFixed(1)
+                  : "N/A";
+
+              return (
+                <button
+                  key={task.id}
+                  type="button"
+                  aria-pressed={!isHidden}
+                  onClick={() => toggleLine(task.id)}
+                  className={cn(
+                    "rounded-md border px-2.5 py-1.5 text-left transition-colors cursor-pointer",
+                    isHidden
+                      ? "border-dashed border-border/60 bg-transparent opacity-45 hover:opacity-70"
+                      : "border-border/60 bg-muted/30 hover:bg-muted/60"
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: color }}
+                      />
+                      <span
+                        className={cn(
+                          "min-w-0 truncate text-xs font-medium",
+                          isHidden && "line-through"
+                        )}
+                        title={task.name}
+                      >
+                        {task.name}
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-foreground">
+                      {valText}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 pl-3.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {lossText} {t("chart.lossRate")} · {volText} {t("chart.volatility")}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {!loading && (
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="flex items-center gap-2">
+            <Switch id={cutPeakId} checked={cutPeak} onCheckedChange={setCutPeak} />
+            <label
+              htmlFor={cutPeakId}
+              className="flex cursor-pointer flex-row items-center gap-1 text-sm font-medium"
+            >
+              {t("chart.cutPeak")}
+              <Tips mode="popup" side="top">
+                <span dangerouslySetInnerHTML={{ __html: t("chart.cutPeak_tips") }} />
+              </Tips>
+            </label>
+          </div>
+          {tasks.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={toggleAllLines}
+              className="h-7 gap-1.5 px-2.5 text-xs"
+            >
+              {allHidden ? (
+                <>
+                  <Eye className="h-3.5 w-3.5" />
+                  {t("chart.showAll")}
+                </>
+              ) : (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" />
+                  {t("chart.hideAll")}
+                </>
+              )}
+            </Button>
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  if (borderless) {
+    return (
+      <div
+        style={{ width, maxWidth: "100%" }}
+        className="flex w-full min-w-0 max-w-full flex-col gap-3"
+      >
+        {content}
       </div>
+    );
+  }
+
+  return (
+    <Card
+      style={{ width, maxWidth: "100%", height: "auto", minHeight: height }}
+      className="flex w-full min-w-0 max-w-full flex-col gap-3 overflow-visible p-3"
+    >
+      {content}
     </Card>
   );
 };
